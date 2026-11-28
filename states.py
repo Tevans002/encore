@@ -92,6 +92,7 @@ class RunData:
     halted: bool = False
     artists: list = field(default_factory=list)   # [{"name", "source"}] allowed for artist prompts
     tag_order: Optional[list] = None     # candidate tags in the order to try; set once before the first radio call
+    title: Optional[str] = None          # playlist title without the [Encore] marker; set once before approval
     stop: Optional[dict] = None           # {"state", "kind", ...}
 
     def to_dict(self) -> dict:
@@ -234,6 +235,27 @@ def set_tag_order(d: RunData, cfg: Config, order: Iterable[str]) -> list:
 
 def _tag_ladder(d: RunData, cfg: Config) -> list:
     return wt.ladder_order(d.tag_order, cfg.table_tags) if d.tag_order else list(cfg.table_tags)
+
+
+TITLE_MAX_CHARS = 100
+_BAD_TITLE_CHARS = frozenset("[]<>{}|") | {chr(34), chr(92)}
+
+
+def set_title(d: RunData, title: str) -> str:
+    """Store the playlist title (without the [Encore] marker) before approval is asked, so a resume reuses it."""
+    if d.approved is not None:
+        raise ValueError("the title must be set before approval is asked")
+    if not isinstance(title, str):
+        raise ValueError("title must be text")
+    clean = " ".join(title.split())
+    if not 1 <= len(clean) <= TITLE_MAX_CHARS:
+        raise ValueError(f"title must be 1 to {TITLE_MAX_CHARS} characters")
+    if any(c in _BAD_TITLE_CHARS or ord(c) < 32 or ord(c) == 127 for c in clean):
+        raise ValueError("title holds a character that is not allowed")
+    if d.title is not None and d.title != clean:
+        raise ValueError("a title is already stored for this run")
+    d.title = clean
+    return clean
 
 
 def record_radio_call(d: RunData, cfg: Config, tag: str, tracks: Optional[list] = None) -> str:
