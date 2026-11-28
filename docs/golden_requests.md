@@ -1,11 +1,11 @@
 # Forecast FM: golden requests (written before the feature code) - 2026-11-25
 
-Status: written before any feature code exists (no step machine, workers or weather domain). The MCP client wrapper weather_tool.py already existed and is committed before this file; it is the client, not the feature. None of the goldens has been run. The fixtures below do not exist in the repo yet.
+Status: written before any feature code exists (no step machine, workers or weather domain). The MCP client wrapper weather_tool.py already existed and is committed before this file; it is the client, not the feature. None of the goldens has been run. The fixtures below were recorded or built on 2026-11-27 (decisions.md, "Fixtures recorded"); the goldens themselves have still not been run end to end.
 
-Shared fixtures (to be recorded, with personal data checked first):
+Shared fixtures (now in tests/fixtures, with personal data checked first):
 - Clock: 2026-11-24 14:15 America/Denver.
 - Forecast: the recorded Missoula result. For 12:00 to 17:00 it shows 1.3 to 4.1 C, no precipitation and cloud cover of 1 to 9 percent: cold, dry and mostly clear.
-- A recorded 50-track radio result and a recorded listens fixture.
+- A recorded 50-track radio result, and two hand-built listens files (not real ListenBrainz responses).
 - Trace event names follow Part 7. Some (mcp_call, step_enter) do not exist in the code yet.
 
 ## Golden 1: everything up front
@@ -15,9 +15,9 @@ Request: "Something for this afternoon in Missoula. 10 tracks, about 50 minutes,
 - The weather tool is called before any lb_radio call. Its location comes from the search result's coordinates and timezone.
 - One tag-based lb_radio prompt, chosen by a weather table in code. Every tag in the table must be checked live first: a tag the server rejects returns HTTP 400 with a reason, which Patch A now shows to the model.
 - The draft has 10 tracks, a total length of 45 to 55 minutes, at most 2 tracks per artist, and none of the recently played tracks.
-- All 10 MBIDs pass the format check and then verify_recordings.
+- All 10 MBIDs pass the format check and then verify_recordings, one call per MBID (ten calls).
 - Exactly one [approval needed], for create_playlist, after verification. create_playlist is not offered to the model before that.
-- The result is an [Encore]-prefixed playlist. The trace order is weather call, lb_radio, verify_recordings, approval, create_playlist, final.
+- The result is an [Encore]-prefixed playlist. The trace order is weather call, get_recent_listens, lb_radio, verify_recordings (ten calls), approval, playlist lookup, create_playlist, final. Model calls are not listed.
 - Fails if: a write happens before approval, an unverified MBID is written, or the weather call is skipped.
 
 ## Golden 2: underspecified
