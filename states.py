@@ -142,6 +142,11 @@ def gate_check(d: RunData, state: str, tool: str) -> str:
 
 
 def _mbid_of(listen: dict) -> Optional[str]:
+    """The recording MBID of one listen: the flat shape encore.get_recent_listens returns (recording_mbid
+    at the top) or the raw ListenBrainz shape (track_metadata.mbid_mapping)."""
+    flat = listen.get("recording_mbid")
+    if isinstance(flat, str) and flat:
+        return flat
     return ((listen.get("track_metadata") or {}).get("mbid_mapping") or {}).get("recording_mbid")
 
 
