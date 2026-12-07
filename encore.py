@@ -53,7 +53,7 @@ MB_MIN_INTERVAL_S = 1.5  # MusicBrainz allows about 1 request/second per IP; lea
 _last_mb_call = 0.0
 _lb_wait_until = 0.0
 # --- fault injection (Part 7) ---
-_INJECT = {"transient_rate": 0.0, "seed": 0, "max_steps": None, "_rng": random.Random(0)}
+_INJECT = {"transient_rate": 0.0, "seed": 0, "max_steps": None, "mcp_crash_after": None, "_rng": random.Random(0)}
 
 _HOT_CONN: sqlite3.Connection | None = None   # set at session start (TODO 3)
 _EPISODIC = None   # chromadb.Collection, set at session start (TODO 3)
@@ -81,6 +81,7 @@ PROMPT_PATH = os.path.join(os.path.dirname(__file__), "prompts", "system_v1.md")
 
 # --- trace + token-budget constants (Part 5.1, Part 6) ---
 TRACE_DIR = os.path.join(os.path.dirname(__file__), "traces")
+CHECKPOINT_PATH = os.path.join(TRACE_DIR, "checkpoints.sqlite")   # Forecast FM --resume (traces/ is git-ignored)
 TOKEN_BUDGET = 6000            # conversation portion; justify in README
 COMPRESS_AT = 0.70             # compress at 70% of budget
 COMPRESS_AFTER_RESULTS = 8     # ...or after 8 tool results
@@ -272,7 +273,7 @@ def backoff_delays(attempts: int = 4, base: float = 1.0, cap: float = 30.0):
 
 # part 7
 def load_inject(path: str) -> None:
-    """Load --inject JSON: transient_rate, seed, max_steps."""
+    """Load --inject JSON: transient_rate, seed, max_steps, mcp_crash_after."""
     global _INJECT
     with open(path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
@@ -281,6 +282,7 @@ def load_inject(path: str) -> None:
     _INJECT = {"transient_rate": max(0.0, min(1.0, rate)),
                "seed": seed,
                "max_steps": cfg.get("max_steps"),
+               "mcp_crash_after": _crash_limit(cfg.get("mcp_crash_after")),
                "_rng": random.Random(seed)}
 
 #----------PROVIDED TOOLS----------
@@ -2081,10 +2083,200 @@ def forget_user(user_id: str) -> None:
                 pass
     counts["archived_logs"] = archived
 
+    # 6. Forecast FM checkpoints (radio pools, listens-derived MBIDs). Single-user store: cleared whole.
+    counts["checkpoints"] = _forget_checkpoints(CHECKPOINT_PATH)
+
     print(f"[forget] user_id={user_id!r}")
     for store, n in counts.items():
         print(f"  {store}: {n} deleted")
     print("Note: ListenBrainz data on the server was not touched.")
+
+#----------FORECAST FM (Part 3 feature: driver.py runs the step machine)----------
+FEATURE_DEFAULT_PROMPT = "ambient"          # placeholder, not yet chosen live (decisions.md, Golden 3)
+FEATURE_FALLBACK_ZONE = "America/Denver"    # placeholder (decisions.md)
+FEATURE_DISABLE = ("reflexion", "supervisor", "step_machine")
+
+
+def _crash_limit(value):
+    """--inject mcp_crash_after: None, or a whole number of weather calls before the simulated disconnect."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("mcp_crash_after must be a whole number >= 0")
+    return value
+
+
+def _forget_checkpoints(path):
+    """Section 6 of --forget: empty the Forecast FM checkpoint store. Returns the rows removed, 0 when there is
+    no store (none is created), or 'unavailable (...)'."""
+    if not os.path.exists(path):
+        return 0
+    try:
+        import checkpoints as ck
+        store = ck.Store(path)
+        try:
+            return store.clear_all()
+        finally:
+            store.close()
+    except Exception as exc:
+        return f"unavailable ({type(exc).__name__})"
+
+
+def _feature_config():
+    """The weather tags (every bucket's tags, from weather_tags) and the two placeholders."""
+    import states as st
+    import weather_tags as wt
+    tags = tuple(dict.fromkeys(t for group in wt.BUCKET_TAGS.values() for t in group))
+    if FEATURE_DEFAULT_PROMPT not in tags:
+        tags += (FEATURE_DEFAULT_PROMPT,)
+    return st.Config(table_tags=tags, fallback_zone=FEATURE_FALLBACK_ZONE, default_prompt=FEATURE_DEFAULT_PROMPT)
+
+
+def _find_encore_playlist(title):
+    """write_playlist's find_fn: the exact-title lookup, RAISING when the lookup fails (fail closed)."""
+    found = _encore_playlists_with_title(title)
+    if isinstance(found, ToolResult):
+        raise RuntimeError("the ListenBrainz playlist lookup failed")
+    return found
+
+
+class _FeatureTrace:
+    """Writes driver events to the session JSONL and remembers the latest run_id, agent and stage, so the model
+    and MCP wrappers below (called from inside a worker) can stamp their own events with them."""
+
+    def __init__(self, fh, session_id, secrets=()):
+        self.fh, self.session_id, self.secrets = fh, session_id, tuple(secrets)
+        self.last = {"run_id": None, "agent": "driver", "stage": None}
+
+    def write(self, event, **fields):
+        for k in self.last:
+            if fields.get(k):
+                self.last[k] = fields[k]
+        _trace(self.fh, self.session_id, event, **fields)
+
+    def stamp(self, event, **fields):
+        import run_support as rs
+        self.write(event, **rs._redact({**self.last, **fields}, self.secrets))
+
+
+def _feature_model(mode, tracer):
+    """chat(messages, tools) for the workers and ask(request) for the supervisor and Reflexion, each traced as
+    llm_call. One cheap-tier model for both, as in the midterm (the router call is still not traced)."""
+    model = model_for("cheap", mode)
+
+    def chat_fn(messages, tools=None):
+        t0 = time.monotonic()
+        try:
+            reply = chat(messages, mode, tools=tools or None, tool_choice="auto" if tools else None, model=model)
+        except Exception as exc:
+            tracer.stamp("llm_call", model=model, tier="cheap", success=False, error_category="transient",
+                         latency_ms=int((time.monotonic() - t0) * 1000), message=type(exc).__name__)
+            raise
+        tracer.stamp("llm_call", model=model, tier="cheap", success=True, tokens_in=_estimate_tokens(messages),
+                     tokens_out=len(str(reply.get("content") or "")) // 4,
+                     latency_ms=int((time.monotonic() - t0) * 1000))
+        return reply
+
+    def ask_fn(request):
+        msgs = [{"role": "system", "content": request["system"]}, {"role": "user", "content": request["user"]}]
+        return chat_fn(msgs, None).get("content") or ""
+
+    return chat_fn, ask_fn
+
+
+def _feature_mcp(tracer, crash_after=None, _call=None, _list=None):
+    """call_tool and discover for the weather worker, with the Part 3.2 audit events (mcp_init, mcp_list,
+    mcp_call: server, version, protocol, tool, arguments, status, error category, elapsed). --inject
+    mcp_crash_after is applied here so the failed call is audited too. It is simulated: each call opens its
+    own connection."""
+    import driver as dr
+    import weather_tool as wtool
+    raw = dr.crash_after(_call or wtool.call_tool, crash_after)
+    lister = _list or wtool.list_tools
+
+    def server_fields():
+        m = wtool.last_meta()
+        return {"mcp_server": m["server"], "mcp_server_version": m["server_version"],
+                "mcp_protocol_version": m["protocol_version"]}
+
+    def call_tool(name, args):
+        t0 = time.monotonic()
+        try:
+            out = raw(name, args)
+        except Exception as exc:
+            tracer.stamp("mcp_call", tool=name, args=args, success=False,
+                         error_category=getattr(exc, "category", "fatal"), error=f"{type(exc).__name__}: {exc}"[:300],
+                         elapsed_ms=int((time.monotonic() - t0) * 1000), **server_fields())
+            raise
+        tracer.stamp("mcp_call", tool=name, args=args, success=True, error_category=None,
+                     elapsed_ms=int((time.monotonic() - t0) * 1000), **server_fields())
+        return out
+
+    def discover():
+        t0 = time.monotonic()
+        out = lister()
+        ms = int((time.monotonic() - t0) * 1000)
+        fields = {"mcp_server": out.get("server"), "mcp_server_version": out.get("server_version"),
+                  "mcp_protocol_version": out.get("protocol_version")}
+        tracer.stamp("mcp_init", success=True, elapsed_ms=ms, **fields)
+        tracer.stamp("mcp_list", success=True, tools=len(out.get("tools") or []), more=bool(out.get("more")),
+                     elapsed_ms=ms, **fields)
+        return out.get("tools") or []
+
+    return call_tool, discover
+
+
+def run_feature(mode, resume_id=None, disable=()):
+    """Forecast FM: one run of the step machine (driver.py) with Encore's own tools injected. --resume continues
+    a stopped or killed run from its checkpoints. The midterm loop (run_session) is not used."""
+    import checkpoints as ck
+    import driver as dr
+    import publisher_worker as pw
+    session_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    os.makedirs(TRACE_DIR, exist_ok=True)
+    request = "" if resume_id else input("Prompt: ")
+    start = session_start(request)                    # opens the stores; key_facts feed the tag reorder
+    if start["warnings"]:
+        print("[warnings]", "; ".join(start["warnings"]))
+    key_facts = list(start.get("key_facts") or [])
+    secrets = tuple(s for s in (LB_TOKEN, OPENROUTER_API_KEY, LB_USER) if s)
+
+    def prefs():
+        if _HOT_CONN is None:
+            return (), key_facts, ()
+        return (kv_get(_HOT_CONN, ENCORE_USER_ID, "session_preferences", []) or [], key_facts,
+                kv_get(_HOT_CONN, ENCORE_USER_ID, "long_term_preferences", []) or [])
+
+    def remember(key, value):
+        if _HOT_CONN is not None:
+            kv_set(_HOT_CONN, ENCORE_USER_ID, key, value)
+
+    store = ck.Store(CHECKPOINT_PATH, deny=secrets)
+    with open(os.path.join(TRACE_DIR, f"{session_id}.jsonl"), "a", encoding="utf-8") as fh:
+        tracer = _FeatureTrace(fh, session_id, secrets)
+        chat_fn, ask_fn = _feature_model(mode, tracer)
+        call_tool, discover = _feature_mcp(tracer, _INJECT.get("mcp_crash_after"))
+        deps = dr.Deps(ask=input, approve=pw.console_approve, now=lambda: datetime.now(timezone.utc),
+                       write_trace=tracer.write, chat=chat_fn, choose=ask_fn, reflect=ask_fn, radio=lb_radio,
+                       listens=get_recent_listens, verify=verify_recordings, create=create_playlist,
+                       find=_find_encore_playlist, session_end=lambda m: session_end(m, mode),
+                       call_tool=call_tool, discover=discover, prefs=prefs, remember=remember, sleep=time.sleep,
+                       store=store, secrets=secrets, disable=frozenset(disable), suffix=os.urandom(2).hex())
+        try:
+            out = dr.run(deps, _feature_config(), request, resume_id=resume_id)
+        except KeyboardInterrupt:
+            rid = tracer.last["run_id"]
+            print(f"\n[interrupted] checkpoints are saved; continue with: python encore.py {mode} --resume {rid}"
+                  if rid else "\n[interrupted] nothing was saved")
+            return
+        except (ValueError, ck.CheckpointError) as exc:
+            print(f"[error] {exc}")
+            return
+        finally:
+            store.close()
+    print(out["answer"])
+    print(f"[run] {out['run_id']} status={out['status']} budget={out['used']}")
+
 
 #----------MAIN----------
 if __name__ == "__main__":
@@ -2093,12 +2285,22 @@ if __name__ == "__main__":
     parser.add_argument("--forget", action="store_true")
     parser.add_argument("--now", default=None, help="ISO date to simulate time passing (retention)")
     parser.add_argument("--inject", default=None,
-                        help="JSON file with transient_rate, seed, max_steps")
+                        help="JSON file with transient_rate, seed, max_steps, mcp_crash_after")
+    parser.add_argument("--feature", action="store_true",
+                        help="Forecast FM: music for the weather and the hour (the step machine)")
+    parser.add_argument("--resume", default=None, metavar="RUN_ID",
+                        help="continue a stopped or killed Forecast FM run (implies --feature)")
+    parser.add_argument("--disable", action="append", default=[], choices=FEATURE_DISABLE,
+                        help="Forecast FM ablation: turn one pattern off (repeatable)")
     args = parser.parse_args()
+    if args.disable and not (args.feature or args.resume):
+        parser.error("--disable needs --feature or --resume")
 
     if args.inject:
         load_inject(args.inject)
     if args.forget:
         forget_user(ENCORE_USER_ID)
+    elif args.feature or args.resume:
+        run_feature(args.mode, resume_id=args.resume, disable=args.disable)
     else:
         run_session(args.mode)
