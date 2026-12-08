@@ -23,6 +23,7 @@ NOT_BUILT = frozenset({"step_machine"})        # the flat baseline comes with th
 MAX_LOOPS = 80
 CITY_CHARS = 60
 RETRY_DELAY_S = 1.0
+VERIFY_RETRY_DELAY_S = 5.0                     # MusicBrainz 503s often outlast 1 s (decisions.md, live runs)
 STAMP = "%Y-%m-%dT%H:%M:%S"
 CITY_QUESTION = "Which city should I use for the weather? "
 RELAX_QUESTION = "No 10-track set fits 45 to 55 minutes. Widen the window to 40 to 60 minutes? [y/N] "
@@ -176,7 +177,7 @@ class _Run:
                 return parsed.get("data"), None
             if cat != "transient" or attempt == 2:
                 return None, (cat, err)
-            self.deps.sleep(RETRY_DELAY_S)
+            self.deps.sleep(VERIFY_RETRY_DELAY_S if kind == "verify" else RETRY_DELAY_S)
 
     def remember(self, key, value):
         try:
