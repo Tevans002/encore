@@ -309,3 +309,27 @@ prompts/CHANGELOG.md, the saved midterm traces (traces/ is git-ignored) and the 
 - Seen: each stopped session wrote an episodic-memory summary (a stuck stop is not skipped), so one run wrote three. Open: write memory only when a run really ends, or skip it on a stop that --resume can continue.
 - Seen: live weather was overcast for the afternoon (the recorded fixture is cold and clear), so the candidates were overcast tags; which tag was used was not checked.
 - Not yet: Golden 1 with an approved write, Golden 2, Golden 3, a Ctrl-C kill-and-resume run. This run is a stop-and-resume on a transient error, not a kill mid-stage.
+
+## Live findings after the first run - 2026-12-08
+- Fixed (dc30e31): a stop that --resume can continue writes no memory (memory_write skipped, reason resumable_stop). Seen live. This closes the open item in the entry above.
+- Changed (46d4f7b): VERIFY waits 5 s before its one retry. Seen: MusicBrainz 503s still stopped some runs, and x-ratelimit-remaining fell 991 -> 458 in 8 s with only 5 of our requests. Run r-20261208T174600-bea0 stopped twice on MusicBrainz 503s (14 and 2 units) and was abandoned. Inferred, not verified: the limit is shared (other clients or the campus IP). Handling: stop and --resume. Part 8 reports these 503s as an external fault.
+- Seen: in the killed session of the kill-and-resume run, get_recent_listens failed twice with HTTP 0 (no reply), so the excluded window was "unknown". Inferred: a short network outage. Gap: HTTP 0 does not name the exception.
+- Counting rule (Part 8): each weather call is logged twice (worker tool_call and encore mcp_call). Count mcp_call for mcp_calls and tool_call for tool calls. Never add both.
+- Supervisor (extends the first Golden 1 entry): at APPROVE and WRITE the model adds a tag to an option that has none. parse_choice rejects it twice and falls back, so 4 units per run are wasted. Expected Part 8 result: the supervisor adds cost, not accuracy. parse_choice is unchanged.
+- Seen, not changed: a declined reply does not say the weather was unavailable, because build_final adds that line only when saved. The approval summary does say it.
+- Seen, not changed: long tracks are allowed (one 19:31 track in a 53.9 min set).
+- Seen: server drift 0.6.1 -> 0.6.2, protocol 2026-07-28, 11 tools all readOnlyHint, check_discovery passed. A remote server cannot be pinned, so the README server review records the drift.
+- Cost: about 30-36 units per Golden 1 run against the 60-unit budget.
+- Live runs (traces/ is git-ignored, so keep these files):
+
+| Run | run_id | trace(s) | result |
+|---|---|---|---|
+| Golden 1, declined | r-20261207T224221-4618 | 20261207T224142Z, resumes 20261207T224622Z and 20261207T225821Z | 2 MusicBrainz 503 stops, resumed twice; declined; 36 units (16 + 5 + 15) |
+| Golden 1, saved | r-20261207T234639-cf63 | 20261207T234625Z | PASS, one session, answered, 33 units; playlist confirmed on ListenBrainz |
+| Golden 2 | r-20261207T235532-e568 | 20261207T235519Z | PASS: LOCATION first, city answer before any server call, one question, defaults note; declined; 30 units |
+| Golden 3 (mcp_crash_after 0) | r-20261208T000720-a855 | 20261208T000431Z + 1 resume | PASS, saved, answered_low_confidence; discovery ok, first weather call (search) fatal (injected); 34 units (15 + 19) |
+| mcp_crash_after 1 | r-20261208T172403-1263 | 20261208T172354Z + 2 resumes | search ok, forecast fatal (injected), no reflection; declined; 30 units (11 + 9 + 10) |
+| Kill and resume | r-20261208T175503-0cce | 20261208T175432Z (killed in CURATE), 20261208T175958Z (resumed) | PASS for replay: WEATHER and CONTEXT not replayed, CURATE restarted (1 radio call). Checkpoints: LOCATION, WEATHER and CONTEXT done, CURATE started, VERIFY failed. Killed session: get_recent_listens failed twice (HTTP 0), so the excluded window was "unknown". The resumed session then stopped on a 503 (7 units), so it did not finish. |
+
+- Two real [Encore] playlists exist on ListenBrainz (Golden 1 saved and Golden 3). Delete them manually if wanted.
+- Not built: --disable step_machine (flat baseline), weather router domain (Part 3.2), a code-built claim for Reflexion trigger (b), a live trace of the injection fixture. Part 6 is skipped because the HITL requirements are not met.
