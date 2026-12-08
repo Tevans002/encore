@@ -402,9 +402,10 @@ class _Run:
                 self.save("DONE")
         final = self.w.final(self.d, self.cfg, weather=self.weather, notes=list(self.meta.get("notes", [])),
                              secrets=self.deps.secrets)
-        if already_finished:
-            memory = {"requested": False, "reason": "already_finished"}
-            self.trace("memory_write", stage="DONE", verdict="skipped", reason="already_finished")
+        if already_finished or final["status"] == "stuck":        # stuck: --resume can continue it
+            reason = "already_finished" if already_finished else "resumable_stop"
+            memory = {"requested": False, "reason": reason}
+            self.trace("memory_write", stage="DONE", verdict="skipped", reason=reason)
         else:
             memory = self.w.memory(self.d, final, self.deps.session_end, request_text=self.meta.get("request", ""),
                                    charge=self.guard.charge, ctx=self.ctx("publisher", "DONE"), trace=self.trace,
