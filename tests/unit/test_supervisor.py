@@ -43,17 +43,24 @@ class TestOptions:
         _, opts = opts_for(ready())
         assert ids(opts) == ["call_radio", "stop"] and opts[0].prompts == CFG.table_tags and opts[1].worker is None
 
-    def test_a_user_artist_comes_first(self):
+    def test_an_unused_user_artist_is_offered_alone(self):
         d = ready()
         st.add_artist(d, "Pearl Jam", "user")
         _, opts = opts_for(d)
-        assert opts[0].prompts == ("artist:(Pearl Jam)",) + CFG.table_tags
+        assert opts[0].prompts == ("artist:(Pearl Jam)",)
+
+    def test_a_used_artist_gives_the_table_tags_back(self):
+        d = ready()
+        st.add_artist(d, "Pearl Jam", "user")
+        st.record_radio_call(d, CFG, "artist:(Pearl Jam)", [])
+        _, opts = opts_for(d)
+        assert opts[0].prompts == CFG.table_tags
 
     def test_weather_down_forces_the_default_prompt_unless_the_user_named_an_artist(self):
         d = ready(weather_failed=True, forecast=None)
         assert opts_for(d)[1][0].prompts == ("ambient",)
         st.add_artist(d, "Pearl Jam", "user")
-        assert opts_for(d)[1][0].prompts[0] == "artist:(Pearl Jam)"
+        assert opts_for(d)[1][0].prompts == ("artist:(Pearl Jam)",)
 
     def test_the_ladder_steps_offer_only_what_states_allows(self):
         d = ready()

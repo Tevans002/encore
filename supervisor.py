@@ -101,7 +101,8 @@ def options_for(step: st.Step, cfg: st.Config) -> list:
         elif det.get("first_tag"):
             prompts = tuple(det.get("artist_prompts", ())) + (det["first_tag"],)
         else:
-            prompts = tuple(det.get("artist_prompts", ())) + tuple(cfg.table_tags)
+            arts = tuple(det.get("artist_prompts", ()))
+            prompts = arts if arts else tuple(cfg.table_tags)   # an unused user artist is offered alone
         opts = [Option(a, "curator", a, prompts)]
     elif a == "recall_same_tag":
         opts = [Option(a, "curator", a, (det["tag"],))]
