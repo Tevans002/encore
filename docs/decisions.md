@@ -333,3 +333,15 @@ prompts/CHANGELOG.md, the saved midterm traces (traces/ is git-ignored) and the 
 
 - Two real [Encore] playlists exist on ListenBrainz (Golden 1 saved and Golden 3). Delete them manually if wanted.
 - Not built: --disable step_machine (flat baseline), weather router domain (Part 3.2), a code-built claim for Reflexion trigger (b), a live trace of the injection fixture. Part 6 is skipped because the HITL requirements are not met.
+
+## Artist prompt fix and a live reflection - 2026-12-08
+- Seen (r-20261208T174417-994b, trace 20261208T174347Z): an early kill-and-resume attempt, stopped at VERIFY and not resumed. Line 37 HTTP 0, line 38 (its one retry) HTTP 503, then stuck.
+- Seen (r-20261209T003539-b5ca, trace 20261209T003522Z, request "Something for this evening in Missoula like Radiohed", mcp_crash_after 0): the checkpoints hold artists [Radiohed, source user], so parsing worked. The curator was offered the artist plus every table tag (supervisor.py, the call_radio branch with no default and no first tag) and chose lo-fi (lines 21-22). Both calls failed with HTTP 0, and the run stopped at 7 units.
+- Corrected: the "Artist prompts" entry says that when the weather is down and the user named an artist, the artist prompt is used. The code only added it to the list.
+- Fixed (fa31faa): when there is no default prompt and no first tag, an unused user artist is offered alone. Once it is used, the table tags come back. The first call with live weather is unchanged: the artist plus the first tag, so the model can still pick the tag. Tests first (2 red), then the whole suite: 1128 passed.
+- Seen (r-20261209T011406-5e1d, trace 20261209T011356Z, same request and inject): line 24 lb_radio artist Radiohed failed as input ("could not be looked up"), line 26 reflection (curator, CURATE, trigger tool_error), line 29 lb_radio artist Radiohead ok. Declined, answered, 29 units. This is the live Reflexion revision for Part 2 (trigger a).
+- Seen, not changed: that run's approval summary said "the default mood was used (ambient)", but an artist prompt ran. The line is wrong whenever an artist replaces the default.
+- Counting: the attempt field on a tool_call event counts tries of one call (1, or 2 for its one transient retry). It is not the Reflexion state attempt, which is kept in RunData.attempts. Line 29 is a new call, so it carries attempt=1. Bounds kept outside d.attempts: radio calls (3 per run), the tag reorder (2), supervisor tries (2 per decision), verify re-selects (2 per run) and the tool gate (second violation is policy_halt).
+- HTTP 0 has now been seen in 3 runs (0cce listens, 994b verify, b5ca radio), on both ListenBrainz and MusicBrainz. Inferred: the local network, not one service.
+- Resume trace names: Golden 3 resumed in 20261208T015410Z; mcp_crash_after 1 resumed in 20261208T173024Z and 20261208T173652Z.
+- The Not built list in the entry above is unchanged.
