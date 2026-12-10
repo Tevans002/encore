@@ -51,6 +51,8 @@ If a test prints `CLEANUP FAILED`, fix that item by hand on listenbrainz.org.
 
 ### Export: manual check (not automated)
 
+Date: December 9th, 2026
+
 Exporting creates a real playlist in Spotify or Apple Music that no test can
 remove, so check it once by hand after `export_playlist` works:
 
@@ -59,8 +61,6 @@ remove, so check it once by hand after `export_playlist` works:
 3. Confirm the playlist appears in your Spotify or Apple Music library, then delete it there.
 4. Disconnect the service in ListenBrainz and export again: Encore must report a
    `fatal` error that tells you what to fix, and must not retry.
-
-Record the date and result in your README.
 
 You can also open a test file and press VS Code's Run button. The live tests skip
 with a reason if the APIs can't be reached. Don't run them during class:
